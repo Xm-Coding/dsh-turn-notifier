@@ -13,12 +13,18 @@ interface TurnNotifierApi {
 }
 
 interface ClientContext {
+  reflect?: { props?: Record<string, unknown> };
   effect(setup: () => Promise<() => void>): unknown;
   inject(services: string[], callback: (scope: ClientContext) => void): { dispose(): void };
   logger?: { warn(message: string): void };
   uiWorkspace?: { openSession(sessionId: string): void };
   uiSession?: {
-    adapter?: { current?: { value?: { key?: string; props?: Record<string, unknown> } } };
+    adapter?: {
+      current?: {
+        value?: { key?: string; props?: Record<string, unknown> };
+        getSnapshot?: () => { key?: string; props?: Record<string, unknown> };
+      };
+    };
   };
   remote: {
     $mount(contribution: typeof TYPERT_REMOTE): Promise<() => void>;
@@ -27,16 +33,34 @@ interface ClientContext {
 }
 
 const POLL_INTERVAL_MS = 1_000;
+const NAVIGATION_TIMEOUT_MS = 5_000;
+const NAVIGATION_POLL_MS = 100;
 
 function currentSessionId(ctx: ClientContext): string {
   try {
-    const binding = ctx.uiSession?.adapter?.current?.value;
+    const source = ctx.uiSession?.adapter?.current;
+    const binding = typeof source?.getSnapshot === 'function'
+      ? source.getSnapshot()
+      : source?.value;
     const fromProps = binding?.props?.sessionId;
     if (typeof fromProps === 'string') return fromProps;
     return typeof binding?.key === 'string' ? binding.key : '';
   } catch (_error) {
     return '';
   }
+}
+
+async function waitForSessionSelection(
+  ctx: ClientContext,
+  sessionId: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const deadline = Date.now() + NAVIGATION_TIMEOUT_MS;
+  do {
+    if (currentSessionId(ctx) === sessionId) return true;
+    await wait(NAVIGATION_POLL_MS, signal);
+  } while (!signal.aborted && Date.now() < deadline);
+  return currentSessionId(ctx) === sessionId;
 }
 
 function focused(): boolean {
@@ -53,11 +77,13 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
       resolve();
       return;
     }
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener('abort', () => {
+    const finish = () => {
       clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
       resolve();
-    }, { once: true });
+    };
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener('abort', finish, { once: true });
   });
 }
 
@@ -119,7 +145,11 @@ export function apply(ctx: ClientContext): void {
           try {
             if (action.kind === 'open' && typeof action.sessionId === 'string' && ctx.uiWorkspace) {
               ctx.uiWorkspace.openSession(action.sessionId);
-              status = 'opened';
+              if (await waitForSessionSelection(ctx, action.sessionId, controller.signal)) {
+                status = 'opened';
+              } else {
+                errorCode = 'navigation-not-selected';
+              }
             } else {
               errorCode = 'unsupported-action';
             }
@@ -139,7 +169,11 @@ export function apply(ctx: ClientContext): void {
       }
     };
 
-    const follow = ctx.inject(['remote.turnNotifier'], (scope) => {
+    // Cordis 4.3 normalizes associated service keys to ':'. Older hosts
+    // register the dotted key. Follow only one namespace to avoid double polling.
+    const service = ctx.reflect?.props?.['remote:turnNotifier']
+      ? 'remote:turnNotifier' : 'remote.turnNotifier';
+    const follow = ctx.inject([service], (scope) => {
       void start(scope.remote.turnNotifier).catch(() => {
         log(ctx, 'action loop stopped');
       });

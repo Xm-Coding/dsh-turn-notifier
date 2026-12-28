@@ -49,7 +49,7 @@ test('built client bundle mounts and dynamically injects the Remote namespace', 
         effect() {},
         inject() { return { dispose() {} }; },
         uiWorkspace: { openSession() {} },
-        uiSession: { adapter: { current: { value: { props: { sessionId: 'session-ui' } } } } },
+        uiSession: { adapter: { current: { getSnapshot: () => ({ props: { sessionId: 'session-ui' } }) } } },
         remote: { turnNotifier: api },
       });
       return { dispose() { followDisposed = true; } };
@@ -86,6 +86,14 @@ test('a claimed open action opens its session and reports opened', async () => {
   let attempts = 0;
   let opened;
   let completion;
+  const current = { props: {} };
+  const currentSource = { getSnapshot: () => current };
+  const uiWorkspace = {
+    openSession(sessionId) {
+      setTimeout(() => { current.props.sessionId = sessionId; }, 10);
+      opened = sessionId;
+    },
+  };
   const api = {
     async registerClient() {
       return { ok: true, value: {} };
@@ -103,6 +111,7 @@ test('a claimed open action opens its session and reports opened', async () => {
       };
     },
     async completeAction(request) {
+      assert.equal(current.props.sessionId, 'session-a');
       completion = request;
       return { ok: true, value: {} };
     },
@@ -111,16 +120,20 @@ test('a claimed open action opens its session and reports opened', async () => {
     effect(callback) {
       setup = callback;
     },
-    inject(_services, callback) {
+    reflect: { props: { 'remote:turnNotifier': {} } },
+    inject(services, callback) {
+      assert.deepEqual(services, ['remote:turnNotifier']);
       callback({
         effect() {},
         inject() { return { dispose() {} }; },
-        uiWorkspace: { openSession(sessionId) { opened = sessionId; } },
+        uiWorkspace,
+        uiSession: { adapter: { current: currentSource } },
         remote: { turnNotifier: api },
       });
       return { dispose() {} };
     },
-    uiWorkspace: { openSession(sessionId) { opened = sessionId; } },
+    uiWorkspace,
+    uiSession: { adapter: { current: currentSource } },
     remote: {
       async $mount() { return () => {}; },
       turnNotifier: api,

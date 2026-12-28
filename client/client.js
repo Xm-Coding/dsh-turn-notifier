@@ -20087,15 +20087,26 @@ var typert_remote_client_default = TYPERT_REMOTE;
 
 // client/index.ts
 var POLL_INTERVAL_MS = 1e3;
+var NAVIGATION_TIMEOUT_MS = 5e3;
+var NAVIGATION_POLL_MS = 100;
 function currentSessionId(ctx) {
   try {
-    const binding = ctx.uiSession?.adapter?.current?.value;
+    const source = ctx.uiSession?.adapter?.current;
+    const binding = typeof source?.getSnapshot === "function" ? source.getSnapshot() : source?.value;
     const fromProps = binding?.props?.sessionId;
     if (typeof fromProps === "string") return fromProps;
     return typeof binding?.key === "string" ? binding.key : "";
   } catch (_error) {
     return "";
   }
+}
+async function waitForSessionSelection(ctx, sessionId, signal) {
+  const deadline = Date.now() + NAVIGATION_TIMEOUT_MS;
+  do {
+    if (currentSessionId(ctx) === sessionId) return true;
+    await wait(NAVIGATION_POLL_MS, signal);
+  } while (!signal.aborted && Date.now() < deadline);
+  return currentSessionId(ctx) === sessionId;
 }
 function focused() {
   try {
@@ -20110,11 +20121,13 @@ function wait(ms, signal) {
       resolve();
       return;
     }
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => {
+    const finish = () => {
       clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
       resolve();
-    }, { once: true });
+    };
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener("abort", finish, { once: true });
   });
 }
 function log(ctx, message) {
@@ -20164,7 +20177,11 @@ function apply(ctx) {
           try {
             if (action.kind === "open" && typeof action.sessionId === "string" && ctx.uiWorkspace) {
               ctx.uiWorkspace.openSession(action.sessionId);
-              status = "opened";
+              if (await waitForSessionSelection(ctx, action.sessionId, controller.signal)) {
+                status = "opened";
+              } else {
+                errorCode = "navigation-not-selected";
+              }
             } else {
               errorCode = "unsupported-action";
             }
@@ -20183,7 +20200,8 @@ function apply(ctx) {
         }
       }
     };
-    const follow = ctx.inject(["remote.turnNotifier"], (scope) => {
+    const service = ctx.reflect?.props?.["remote:turnNotifier"] ? "remote:turnNotifier" : "remote.turnNotifier";
+    const follow = ctx.inject([service], (scope) => {
       void start(scope.remote.turnNotifier).catch(() => {
         log(ctx, "action loop stopped");
       });

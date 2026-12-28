@@ -47,6 +47,13 @@ static void AppendLog(NSString *message) {
     }
 }
 
+static BOOL FocusDeepSeekHarness(void) {
+    // The desktop app registers this URL and restores, shows and focuses its
+    // primary window. It also covers a fresh launch of the desktop app.
+    NSURL *url = [NSURL URLWithString:@"dsh://open"];
+    return [[NSWorkspace sharedWorkspace] openURL:url];
+}
+
 @interface DSHNotificationDelegate : NSObject <NSUserNotificationCenterDelegate>
 @end
 
@@ -77,8 +84,10 @@ static void AppendLog(NSString *message) {
     NSTimer *pending = gRetentionTimers[identifier];
     [pending invalidate];
     [gRetentionTimers removeObjectForKey:identifier];
+    BOOL focusSent = FocusDeepSeekHarness();
     AppendJSONLine(PathInDataDir(@"helper-actions.ndjson"), action);
-    AppendLog([NSString stringWithFormat:@"action %@ %@", kind, identifier]);
+    AppendLog([NSString stringWithFormat:@"action %@ %@ focus=%@",
+        kind, identifier, focusSent ? @"sent" : @"failed"]);
     [center removeDeliveredNotification:notification];
 }
 
